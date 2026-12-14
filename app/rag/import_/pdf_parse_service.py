@@ -1,3 +1,4 @@
+import shutil
 import time
 
 import requests
@@ -6,26 +7,36 @@ from app.process.import_.agent.state import ImportGraphState
 from pathlib import Path
 
 from app.rag.import_.config import PDF_PARSE_SERVICE_LOCAL_DIR, MINERU_MODEL_VERSION, MINERU_POLL_TIMEOUT_SECONDS, \
-    MINERU_POLL_INTERVAL_SECONDS
-from app.shared.runtime.logger import logger , PROJECT_ROOT
+    MINERU_POLL_INTERVAL_SECONDS, DOWNLOAD_CONNECT_TIMEOUT_SECONDS, DOWNLOAD_READ_TIMEOUT_SECONDS
+from app.shared.runtime.logger import logger, PROJECT_ROOT, step_log
 from app.infra.config.providers import infra_config
 
-#        1. 参数获取和校验 (state -> str)-> (pdf_path:Path,local_dir:Path)  validate_pdf_paths
-#           # 获取参数 并且校验 非空 | 真实存在性校验
-#           1.1 state获取 pdf_path 和 local_dir : str
-#           1.2 进行pdf_path非空校验
-#               空 -> 打印日志error -> 异常 ValueError
-#           1.3 进行local_path非空校验
-#               空 -> 打印日志warning -> 给与默认值  项目根路径 / output
-#           1.4 将pdf_path local_dir 转成Path
-#           1.5 pdf_path_obj:Path 判断是否存在
-#               不存在,打印日志error -> 异常 FileNotFoundError
-#           1.6 local_dir_obj:Path 是不是目录(is_dir())
-#               不是(不存在,或者不是目录)
-#               打印日志warning -> 创建 local_dri_obj对应的文件夹
-#           1.7 返回结果 return pdf_path_obj , local_dir_obj
+@step_log("parse_pdf_to_markdown")
+def parse_pdf_to_markdown(state: ImportGraphState) -> ImportGraphState:
+    """
+    PDF 解析服务：
+    1. 调用 MinerU
+    2. 下载并解压解析结果
+    3. 获取 Markdown 路径和正文内容
+    4. 回写 md_path / md_content / local_dir
+    """
 
+    # 先校验 PDF 路径和输出目录，避免把非法输入送进解析服务。
+    pdf_path_obj, local_dir_path_obj = validate_pdf_paths(state)
 
+    # 上传 PDF 到 MinerU，并轮询直到服务端返回最终压缩包地址。
+    # zip_url : MinerU轮询拿到的结果zip下载地址。
+    zip_url = upload_pdf_and_poll(pdf_path_obj)
+    logger.info(f"minerU返回的zip地址:{zip_url}")
+
+    # 下载结果包并提取最终 Markdown 文件。
+    md_path_obj = download_and_extract_markdown(zip_url, local_dir_path_obj, pdf_path_obj.stem)
+    state["md_path"] = str(md_path_obj)
+    state["md_content"] = md_path_obj.read_text(encoding="utf-8")
+
+    return state
+
+@step_log("validate_pdf_paths")
 def validate_pdf_paths(state:ImportGraphState) -> tuple[Path,Path]:
     """
     进行参数获取和校验! 并且完成文件存在性和文件夹的创建....
@@ -73,6 +84,7 @@ def validate_pdf_paths(state:ImportGraphState) -> tuple[Path,Path]:
     return pdf_path_obj,local_dir_obj
 
 
+@step_log("upload_pdf_and_poll")
 def upload_pdf_and_poll(pdf_path_obj:Path) -> str:
      """
      进行minerU的交互的zip的获取
@@ -217,18 +229,90 @@ def upload_pdf_and_poll(pdf_path_obj:Path) -> str:
                 f"获取:{batch_id}对应的解析结果,任务解析失败!业务失败,提前终止!")
          else:
             # 正在解析中...
-            logger.warning("本次解析,没有获得结果,继续下一次!!!")
+            logger.warning("轮询中：本次解析,没有获得结果,继续下一次!!!")
             time.sleep(MINERU_POLL_INTERVAL_SECONDS)
             continue
 
 
-def parse_pdf_to_markdown(state: ImportGraphState) -> ImportGraphState:
-    """
-      进行pdf转成md业务!
-      最后修改state md_path属性
-    """
-    # 1.获取并且校验参数 validate_pdf_paths(state) -> tuple(pdf_path_obj: Path, local_dir_obj: Path)
-    pdf_path_obj, local_dir_obj = validate_pdf_paths(state)
-    # 2.minerU解析pdf文件并返回zip的下载地址
-    zip_url:str = upload_pdf_and_poll(pdf_path_obj)
-    return state
+@step_log("download_and_extract_markdown")
+def download_and_extract_markdown(zip_url: str, local_dir_obj: Path, file_name: str) -> Path:
+    # 0. 名字防御：必须是"干净的单层名字"
+
+    #    file_name 为 "." / ".." / 空串 → local_dir_obj / file_name 会退化成 local_dir_obj 本身，
+    #    后续 rmtree 会删掉整个 output 根目录。必须在这里拦住。
+    if not file_name or file_name in (".", ".."):
+        raise ValueError(f"file_name 非法(空或点)，拒绝执行: {file_name!r}")
+    if Path(file_name).name != file_name:
+        raise ValueError(f"file_name 含路径分隔符，拒绝执行: {file_name!r}")
+    if file_name.startswith("."):
+        raise ValueError(f"file_name 以点开头，会与隐藏目录/相对路径混叠: {file_name!r}")
+
+    zip_file_obj = local_dir_obj / f"{file_name}.zip"
+    final_dir = local_dir_obj / file_name
+
+    # 1. 下载：流式 + 独立超时 + 真重试
+    last_err: Exception | None = None
+    for attempt in range(1, 4):
+        try:
+            with requests.get(
+                zip_url,
+                timeout=(DOWNLOAD_CONNECT_TIMEOUT_SECONDS, DOWNLOAD_READ_TIMEOUT_SECONDS),
+                stream=True,
+            ) as resp:
+                if resp.status_code != 200:
+                    raise RuntimeError(f"下载 zip 失败，状态码 {resp.status_code}: {zip_url}")
+                with zip_file_obj.open("wb") as f:
+                    for chunk in resp.iter_content(chunk_size=1 << 20):
+                        if chunk:
+                            f.write(chunk)
+            if zip_file_obj.stat().st_size == 0:
+                raise RuntimeError(f"下载到的 zip 为空: {zip_file_obj}")
+            last_err = None
+            break
+        except Exception as e:
+            last_err = e
+            logger.warning(f"第 {attempt}/3 次下载 zip 失败: {e}, url={zip_url}")
+            time.sleep(2 * attempt)
+    if last_err is not None:
+        raise RuntimeError(f"下载 zip 连续 3 次失败: {zip_url}, 最后错误: {last_err}") from last_err
+
+    # 2. 先解到临时目录，成功后再整体替换：旧产物活到最后一刻
+    tmp_dir = local_dir_obj / f".{file_name}.extracting"
+    if tmp_dir.exists():
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+
+    try:
+        shutil.unpack_archive(str(zip_file_obj), str(tmp_dir))
+    except Exception as e:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        raise RuntimeError(f"解压 zip 失败(包可能不完整): {zip_file_obj}, 原因: {e}") from e
+
+    # 三种历史状态统一收敛：软链/文件 → unlink；目录 → rmtree；不存在 → 跳过
+    if final_dir.is_symlink() or final_dir.is_file():
+        logger.warning(f"解压目标 {final_dir} 已存在但不是目录，按脏数据清理")
+        final_dir.unlink()
+    elif final_dir.is_dir():
+        shutil.rmtree(final_dir)
+    tmp_dir.rename(final_dir)
+
+    # 3. 找 md：显式排序，保证选择确定
+    md_obj_list = sorted(
+        final_dir.rglob("*.md"),
+        key=lambda p: (p.stem != file_name, p.stem != "full", str(p)),
+    )
+    if not md_obj_list:
+        logger.error(f"解压后没有 md 文件: {final_dir}, 来源 zip: {zip_url}")
+        raise ValueError(f"解压后没有 md 文件: {final_dir}, 来源 zip: {zip_url}")
+
+    md_obj_path = md_obj_list[0]
+    target_obj = md_obj_path.with_name(f"{file_name}.md")
+    if md_obj_path != target_obj:
+        logger.info(f"触发 md 重命名: {md_obj_path.stem} -> {file_name}")
+        if target_obj.exists():
+            target_obj.unlink()      # 兼容 Windows: rename 到已存在目标会抛 FileExistsError
+        md_obj_path = md_obj_path.rename(target_obj)
+
+    # 4. 解压成功后才删 zip；如需保留排查，删掉这一行
+    zip_file_obj.unlink(missing_ok=True)
+    return md_obj_path

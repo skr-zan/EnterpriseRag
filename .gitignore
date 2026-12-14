@@ -166,5 +166,6 @@ docs/
 tests/
 .idea/
 .venv/
+output/
 __pycache__/
 *.py[cod]
