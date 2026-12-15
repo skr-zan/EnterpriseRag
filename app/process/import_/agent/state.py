@@ -11,16 +11,16 @@ class ImportGraphState(TypedDict):
     local_file_path: str  #导入的文件保存的地址
 
     # 文件类型标识
-    md_path : str  #存储md文件的地址
+    md_path : str  #PDF 解析完成后得到的 Markdown 文件地址。
     is_md_read_enabled : bool  #判断是否为md格式
 
-    pdf_path: str  #存储pdf文件的地址
+    pdf_path: str  #本次待解析 PDF 的地址
     is_pdf_read_enabled: bool  #判断是否为pdf格式
 
     file_title : str  #后续 item_name 识别失败时做兜底语义。存储文件名
 
     # 输出文件地址
-    local_dir : str # 存储转换好的md文件地址 文件夹
+    local_dir : str # 本次任务的本地输出根目录。
 
     md_content: str # 转换好的md文件内容
 

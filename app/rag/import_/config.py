@@ -11,3 +11,6 @@ DOWNLOAD_CONNECT_TIMEOUT_SECONDS = 5
 DOWNLOAD_READ_TIMEOUT_SECONDS = 60
 # 定义local_dir对应输出的常来那个
 PDF_PARSE_SERVICE_LOCAL_DIR = "output"
+
+#支持的图片文件拓展
+SUPPORTED_IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp"}
