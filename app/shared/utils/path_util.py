@@ -22,7 +22,7 @@ def get_path_dir(ps:int = 0)->Path:
     return dir_path
 
 
-def get_project_root(identifier: str = "..env") -> Path:
+def get_project_root(identifier: str = ".env") -> Path:
     # 第一步：优先读取环境变量（生产环境用）
     env_root = os.getenv("PROJECT_ROOT")
     if env_root and Path(env_root).absolute().exists():
@@ -46,4 +46,4 @@ def get_project_root(identifier: str = "..env") -> Path:
     raise FileNotFoundError(f"未找到项目根目录标识「{identifier}」，且环境变量PROJECT_ROOT未配置")
 
 
-PROJECT_ROOT = get_project_root("..env")
+PROJECT_ROOT = get_project_root(".env")
