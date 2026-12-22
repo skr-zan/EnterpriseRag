@@ -1,5 +1,6 @@
 from app.infra.config.providers import infra_config
 from app.shared.model.lm_utils import get_llm_client
+from app.shared.model import get_bge_m3_ef, generate_embeddings
 
 
 class LLMProvider:
@@ -12,7 +13,7 @@ class LLMProvider:
     #     :param json_mode:
     #     :return:
     #     """
-    def chat(self,mode_name:str,json_mode:bool):
+    def chat(self,mode_name:str = None,json_mode:bool = None):
         """
           我们允许传递模型的名称,不传入使用默认 .env > 默认参数
           我们可以在创建的时候传入json模式参数!!
@@ -25,5 +26,14 @@ class LLMProvider:
     # 获取视觉模型
     def vision_chat(self,vision_mode_name:str = None):
         return get_llm_client(vision_mode_name or infra_config.lm_config.lv_model)
+
+    # 获取嵌入式模型
+    def bge_m3_embedding(self):
+        return get_bge_m3_ef()
+
+    # 生成向量
+    def generate_embeddings(self, texts: list[str]):
+        return generate_embeddings(texts)
+
 
 llm_providers = LLMProvider()

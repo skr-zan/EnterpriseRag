@@ -232,7 +232,7 @@ def _split_long_chunk(chunk) -> list[dict[str, Any]]:
         split_text = split_text.strip()
         content_sub_new = sub_content_prefix + split_text
         # chunk -> 拼接提示词 -> llm  title 核心的信息
-        # title：aaa_第一部分，content：aaa正文一部分，file_titlew文件名，parent_title:aaa，part：1
+        # title：aaa_第一部分，content：aaa正文一部分，file_title文件名，parent_title:aaa，part：1
         sub_chunk_list.append({
             "title": f"{title}_第{part_index}部分",
             "content": content_sub_new,
