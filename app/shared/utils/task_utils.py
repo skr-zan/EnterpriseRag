@@ -2,7 +2,7 @@
 工具模块，负责提供 task 相关的辅助能力。
 """
 from typing import Dict, List
-from .sse_utils import push_to_session
+from .sse_utils import push_to_session, SSEEvent
 
 # ---------------------------
 # 内存态任务追踪（单进程）
@@ -175,7 +175,7 @@ def update_task_status(task_id: str, status_name: str, push_queue: bool = False)
 
 
 def task_push_queue(task_id: str):
-    push_to_session(task_id, "progress", {
+    push_to_session(task_id, SSEEvent.PROGRESS, {
         "status": get_task_status(task_id),
         "done_list": get_done_task_list(task_id),
         "running_list": get_running_task_list(task_id),
